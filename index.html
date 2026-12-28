@@ -79,6 +79,10 @@
 
       <!-- Actions: Backup JSON -->
       <div class="flex items-center gap-1.5 shrink-0">
+        <span id="cloud-status" class="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 text-[11px] font-semibold text-slate-600" title="Status da sincronização na nuvem">
+          <span class="w-2 h-2 rounded-full bg-amber-400"></span>
+          <span>Conectando...</span>
+        </span>
         <button onclick="openIncomeModal()" title="Editar Renda" class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition flex items-center gap-1 text-xs font-semibold">
           <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
           <span class="hidden sm:inline">Renda</span>
@@ -1105,6 +1109,16 @@
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast(`Cobrança de ${person} copiada!`);
+      } catch (err) {
+        showToast('Não foi possível copiar automaticamente.');
+      }
+      document.body.removeChild(ta);
+    }
+
     // --- TAB 4: FUTURO ---
     function renderFuturo() {
       const income = getTotalIncome();
@@ -1366,6 +1380,99 @@
         console.error('Erro ao inicializar Finanças 2027:', err);
       }
     });
+  </script>
+
+  <!-- Sincronização Automática em Tempo Real na Nuvem -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    let db = null;
+    let auth = null;
+    let currentUser = null;
+    let isRemoteUpdate = false;
+
+    function updateCloudBadge(status, label) {
+      const el = document.getElementById('cloud-status');
+      if (!el) return;
+      const color = status === 'online' ? 'bg-emerald-500' : status === 'syncing' ? 'bg-indigo-500 animate-pulse' : 'bg-amber-400';
+      el.innerHTML = `<span class="w-2 h-2 rounded-full ${color}"></span><span>${label}</span>`;
+    }
+
+    async function initCloudSync() {
+      try {
+        if (typeof __firebase_config === 'undefined') {
+          updateCloudBadge('offline', 'Local');
+          return;
+        }
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        db = getFirestore(app);
+        auth = getAuth(app);
+
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          const cred = await signInWithCustomToken(auth, __initial_auth_token);
+          currentUser = cred.user;
+        } else {
+          const cred = await signInAnonymously(auth);
+          currentUser = cred.user;
+        }
+
+        if (!currentUser) return;
+
+        // Caminho público compartilhado para sincronizar entre todos os dispositivos
+        const stateRef = doc(db, 'artifacts', appId, 'public', 'data', 'financas_2027_state', 'principal');
+
+        // Escuta atualizações em tempo real de outros aparelhos
+        onSnapshot(stateRef, (snap) => {
+          if (snap.exists()) {
+            const remoteData = snap.data();
+            if (remoteData && Array.isArray(remoteData.transactions) && remoteData.income) {
+              isRemoteUpdate = true;
+              window.state = {
+                income: remoteData.income,
+                paidMap: remoteData.paidMap || {},
+                transactions: remoteData.transactions.map(t => ({ ...t, category: window.inferCategory ? window.inferCategory(t) : (t.category || 'Supérfluos') }))
+              };
+              if (typeof state !== 'undefined') state = window.state;
+              if (typeof renderAll === 'function') renderAll();
+              isRemoteUpdate = false;
+            }
+          }
+          updateCloudBadge('online', 'Nuvem ativa');
+        }, (err) => {
+          console.error('Erro na sincronização em tempo real:', err);
+          updateCloudBadge('offline', 'Erro nuvem');
+        });
+
+        // Sobrescreve saveState para enviar automaticamente para a nuvem
+        const originalSaveState = window.saveState;
+        window.saveState = async function() {
+          if (typeof originalSaveState === 'function') originalSaveState();
+          if (!currentUser || !db || isRemoteUpdate) return;
+          try {
+            updateCloudBadge('syncing', 'Salvando...');
+            await setDoc(stateRef, {
+              income: state.income,
+              paidMap: state.paidMap || {},
+              transactions: state.transactions,
+              updatedAt: new Date().toISOString()
+            });
+            updateCloudBadge('online', 'Nuvem ativa');
+          } catch (e) {
+            console.error('Erro ao salvar na nuvem:', e);
+            updateCloudBadge('offline', 'Falha sync');
+          }
+        };
+      } catch (e) {
+        console.error('Falha ao inicializar nuvem:', e);
+        updateCloudBadge('offline', 'Local');
+      }
+    }
+
+    initCloudSync();
   </script>
 </body>
 </html>
