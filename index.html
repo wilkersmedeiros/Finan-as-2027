@@ -636,668 +636,25 @@
       } catch (e) {
         showToast('Erro ao salvar localmente.');
       }
-    }
-
-    // =========================================================================
-    // HELPERS & CALCULATIONS
-    // =========================================================================
-    function formatBRL(num) {
-      return (num || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-    }
-
-    function getTotalIncome() {
-      return Number(state.income.wilker || 0) + Number(state.income.poli || 0);
-    }
-
-    function getEndDateLabel(tx) {
-      if (tx.type === 'fixo') return 'Contínuo';
-      if (tx.type === 'avulso') {
-        const y = BASE_YEAR + Math.floor(tx.startMonth / 12);
-        const m = tx.startMonth % 12;
-        return `${MONTHS[m]}/${y}`;
-      }
-      const remaining = tx.totalInst - tx.startInst;
-      const totalMonthOffset = tx.startMonth + remaining;
-      const year = BASE_YEAR + Math.floor(totalMonthOffset / 12);
-      const mIdx = totalMonthOffset % 12;
-      return `${MONTHS[mIdx]}/${year}`;
-    }
-
-    function getEndMonthIndexAbsolute(tx) {
-      if (tx.type === 'fixo') return 9999;
-      if (tx.type === 'avulso') return tx.startMonth;
-      return tx.startMonth + (tx.totalInst - tx.startInst);
-    }
-
-    function getMonthLabel(absMonthIdx, shortYear = false) {
-      const y = BASE_YEAR + Math.floor(absMonthIdx / 12);
-      const m = absMonthIdx % 12;
-      return `${MONTHS[m]}/${shortYear ? String(y).slice(-2) : y}`;
-    }
-
-    // Returns active items in a given absolute month index (0 = Jan 2027, 12 = Jan 2028, ...)
-    function getItemsForMonth(monthIdx) {
-      const active = [];
-      state.transactions.forEach(tx => {
-        if (tx.type === 'fixo') {
-          active.push({ ...tx, currentInst: null, isEndingThisMonth: false, endLabel: 'Contínuo' });
-        } else if (tx.type === 'avulso') {
-          if (tx.startMonth === monthIdx) {
-            active.push({ ...tx, currentInst: 1, isEndingThisMonth: false, endLabel: getMonthLabel(monthIdx) });
-          }
-        } else if (tx.type === 'parcelado') {
-          const offset = monthIdx - tx.startMonth;
-          const instNum = tx.startInst + offset;
-          if (offset >= 0 && instNum <= tx.totalInst) {
-            active.push({
-              ...tx,
-              currentInst: instNum,
-              isEndingThisMonth: instNum === tx.totalInst,
-              endLabel: getEndDateLabel(tx)
-            });
-          }
-        }
-      });
-      return active;
-    }
-
-    function isThirdParty(resp) {
-      return THIRD_PARTIES.includes(resp);
-    }
-
-    function showToast(msg) {
-      const el = document.getElementById('toast');
-      document.getElementById('toast-msg').textContent = msg;
-      el.classList.remove('hidden');
-      el.classList.add('flex');
-      clearTimeout(window.__toastTimer);
-      window.__toastTimer = setTimeout(() => {
-        el.classList.add('hidden');
-        el.classList.remove('flex');
-      }, 2400);
-    }
-
-    // =========================================================================
-    // NAVIGATION & RENDERING
-    // =========================================================================
-    function renderMonthPills() {
-      const currentYear = BASE_YEAR + Math.floor(currentMonth / 12);
-      const yearStartIdx = (currentYear - BASE_YEAR) * 12;
-      const yearSelect = document.getElementById('year-select');
-      if (yearSelect) {
-        if (![...yearSelect.options].some(o => Number(o.value) === currentYear)) {
-          const opt = document.createElement('option');
-          opt.value = currentYear;
-          opt.textContent = currentYear;
-          yearSelect.appendChild(opt);
-        }
-        yearSelect.value = currentYear;
-      }
-
-      const container = document.getElementById('month-pills');
-      container.innerHTML = MONTHS.map((m, idx) => {
-        const absIdx = yearStartIdx + idx;
-        const active = absIdx === currentMonth;
-        return `
-          <button
-            onclick="setMonth(${absIdx})"
-            class="px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition shrink-0 ${
-              active ? 'bg-slate-900 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }"
-          >${m}/${String(currentYear).slice(-2)}</button>
-        `;
-      }).join('');
-      const activeBtn = container.children[currentMonth % 12];
-      if (activeBtn) {
-        activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      // Dispara sincronização em tempo real na nuvem, se disponível
+      if (typeof window.__syncToCloud === 'function') {
+        window.__syncToCloud(state);
       }
     }
 
-    function setYear(year) {
-      const monthInYear = currentMonth % 12;
-      currentMonth = Math.max(0, (year - BASE_YEAR) * 12 + monthInYear);
-      renderAll();
-    }
-
-    function setMonth(idx) {
-      currentMonth = Math.max(0, idx);
-      renderAll();
-    }
-
-    function changeMonth(delta) {
-      setMonth(currentMonth + delta);
-    }
-
-    function switchTab(tab) {
-      currentTab = tab;
-      ['resumo', 'lancamentos', 'terceiros', 'futuro'].forEach(t => {
-        document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== tab);
-      });
-      document.querySelectorAll('.nav-btn').forEach(btn => {
-        const isActive = btn.dataset.tab === tab;
-        btn.classList.toggle('text-indigo-600', isActive);
-        btn.classList.toggle('bg-indigo-50/80', isActive);
-        btn.classList.toggle('text-slate-500', !isActive);
-      });
-      renderAll();
-    }
-
-    function renderAll() {
-      renderMonthPills();
-      if (currentTab === 'resumo') renderResumo();
-      if (currentTab === 'lancamentos') renderLancamentos();
-      if (currentTab === 'terceiros') renderTerceiros();
-      if (currentTab === 'futuro') renderFuturo();
-      if (typeof lucide !== 'undefined' && lucide.createIcons) {
-        lucide.createIcons();
-      }
-    }
-
-    // --- TAB 1: RESUMO ---
-    function renderResumo() {
-      const items = getItemsForMonth(currentMonth);
-      const totalIncome = getTotalIncome();
-
-      let totalAll = 0;
-      let totalOurs = 0;
-      let totalThird = 0;
-      const byCard = {};
-      CARDS.forEach(c => byCard[c] = { total: 0, ours: 0, third: 0, count: 0 });
-
-      const byCat = {};
-      CATEGORIES.forEach(c => byCat[c] = { total: 0, count: 0 });
-
-      items.forEach(it => {
-        totalAll += it.value;
-        if (isThirdParty(it.resp)) {
-          totalThird += it.value;
-          byCard[it.card].third += it.value;
-        } else {
-          totalOurs += it.value;
-          byCard[it.card].ours += it.value;
-        }
-        byCard[it.card].total += it.value;
-        byCard[it.card].count += 1;
-
-        const cat = inferCategory(it);
-        byCat[cat].total += it.value;
-        byCat[cat].count += 1;
-      });
-
-      const saldo = totalIncome - totalOurs;
-
-      document.getElementById('kpi-renda').textContent = formatBRL(totalIncome);
-      document.getElementById('kpi-renda-sub').textContent = `Wilker ${formatBRL(state.income.wilker)} + Poli ${formatBRL(state.income.poli)}`;
-      document.getElementById('kpi-nosso').textContent = formatBRL(totalOurs);
-      document.getElementById('kpi-terceiros').textContent = formatBRL(totalThird);
-
-      const saldoEl = document.getElementById('kpi-saldo');
-      saldoEl.textContent = formatBRL(saldo);
-      saldoEl.className = `text-lg sm:text-xl font-bold tracking-tight ${saldo >= 0 ? 'text-emerald-700' : 'text-rose-600'}`;
-      document.getElementById('kpi-saldo-sub').textContent = saldo >= 0 ? 'Folga no mês' : 'Atenção: negativo';
-
-      // Ending installments alert
-      const endingItems = items.filter(it => it.isEndingThisMonth && !isThirdParty(it.resp));
-      const endingAlert = document.getElementById('ending-alert');
-      if (endingItems.length > 0) {
-        const freed = endingItems.reduce((acc, i) => acc + i.value, 0);
-        document.getElementById('ending-alert-title').textContent =
-          `${endingItems.length} ${endingItems.length === 1 ? 'parcela termina' : 'parcelas terminam'} em ${getMonthLabel(currentMonth)}!`;
-        document.getElementById('ending-alert-desc').innerHTML =
-          `Isso libera <strong>${formatBRL(freed)}/mês</strong> no próximo mês (${endingItems.map(e => e.desc).join(', ')}).`;
-        endingAlert.classList.remove('hidden');
-      } else {
-        endingAlert.classList.add('hidden');
-      }
-
-      // Card breakdown
-      document.getElementById('summary-total-badge').textContent = `Faturas + Fixos: ${formatBRL(totalAll)}`;
-      const maxCardTotal = Math.max(...Object.values(byCard).map(c => c.total), 1);
-
-      document.getElementById('card-breakdown-list').innerHTML = CARDS.map(card => {
-        const data = byCard[card];
-        const st = CARD_STYLES[card] || CARD_STYLES['Conta Fixa / Casa'];
-        const pct = Math.min(100, Math.round((data.total / maxCardTotal) * 100));
-        return `
-          <div onclick="jumpToCardFilter('${card}')" class="cursor-pointer group">
-            <div class="flex items-center justify-between text-xs mb-1.5">
-              <div class="flex items-center gap-2">
-                <span class="w-2.5 h-2.5 rounded-full ${st.dot}"></span>
-                <span class="font-semibold text-slate-800 group-hover:text-indigo-600 transition">${card}</span>
-                <span class="text-[11px] text-slate-400">(${data.count})</span>
-              </div>
-              <div class="text-right">
-                <span class="font-bold text-slate-900">${formatBRL(data.total)}</span>
-                ${data.third > 0 ? `<span class="text-[10px] text-slate-400 ml-1">• Nós: ${formatBRL(data.ours)}</span>` : ''}
-              </div>
-            </div>
-            <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-              <div class="h-full ${st.bar} rounded-full transition-all duration-300" style="width: ${pct}%"></div>
-            </div>
-          </div>
-        `;
-      }).join('');
-
-      // Category breakdown
-      document.getElementById('category-breakdown-list').innerHTML = CATEGORIES
-        .filter(c => byCat[c].total > 0)
-        .sort((a, b) => byCat[b].total - byCat[a].total)
-        .map(cat => {
-          const data = byCat[cat];
-          const st = CATEGORY_STYLES[cat] || CATEGORY_STYLES['Supérfluos'];
-          const pct = totalAll > 0 ? Math.round((data.total / totalAll) * 100) : 0;
-          return `
-            <div onclick="jumpToCategoryFilter('${cat}')" class="p-3 rounded-xl bg-slate-50 border border-slate-100 hover:border-indigo-300 cursor-pointer transition flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2 min-w-0">
-                <span class="w-2.5 h-2.5 rounded-full shrink-0 ${st.dot}"></span>
-                <div class="truncate">
-                  <p class="text-xs font-bold text-slate-800 truncate">${cat}</p>
-                  <p class="text-[10px] text-slate-400">${data.count} ${data.count === 1 ? 'item' : 'itens'} • ${pct}% do total</p>
-                </div>
-              </div>
-              <span class="text-xs font-bold text-slate-900 shrink-0">${formatBRL(data.total)}</span>
-            </div>
-          `;
-        }).join('');
-    }
-
-    function jumpToCardFilter(card) {
-      filterCard = card;
-      filterCategory = 'Todas';
-      filterPerson = 'Todos';
-      switchTab('lancamentos');
-    }
-
-    function jumpToCategoryFilter(cat) {
-      filterCategory = cat;
-      filterCard = 'Todos';
-      filterPerson = 'Todos';
-      switchTab('lancamentos');
-    }
-
-    // --- TAB 2: LANÇAMENTOS ---
-    function renderFilterPills() {
-      const cardOpts = ['Todos', ...CARDS];
-      document.getElementById('filter-cards').innerHTML = cardOpts.map(c => `
-        <button onclick="filterCard='${c}'; renderLancamentos();" class="px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition shrink-0 ${
-          filterCard === c ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-        }">${c}</button>
-      `).join('');
-
-      const catOpts = ['Todas', ...CATEGORIES];
-      document.getElementById('filter-categories').innerHTML = catOpts.map(c => `
-        <button onclick="filterCategory='${c}'; renderLancamentos();" class="px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition shrink-0 ${
-          filterCategory === c ? 'bg-teal-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-        }">${c}</button>
-      `).join('');
-
-      const peopleOpts = ['Todos', ...PEOPLE];
-      document.getElementById('filter-people').innerHTML = peopleOpts.map(p => `
-        <button onclick="filterPerson='${p}'; renderLancamentos();" class="px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition shrink-0 ${
-          filterPerson === p ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-        }">${p}</button>
-      `).join('');
-    }
-
-    function renderLancamentos() {
-      renderFilterPills();
-      const q = (document.getElementById('search-input').value || '').toLowerCase().trim();
-      let items = getItemsForMonth(currentMonth);
-
-      if (filterCard !== 'Todos') items = items.filter(i => i.card === filterCard);
-      if (filterCategory !== 'Todas') items = items.filter(i => inferCategory(i) === filterCategory);
-      if (filterPerson !== 'Todos') items = items.filter(i => i.resp === filterPerson);
-      if (q) {
-        items = items.filter(i =>
-          i.desc.toLowerCase().includes(q) ||
-          i.card.toLowerCase().includes(q) ||
-          inferCategory(i).toLowerCase().includes(q) ||
-          i.resp.toLowerCase().includes(q)
-        );
-      }
-
-      const sum = items.reduce((a, b) => a + b.value, 0);
-      document.getElementById('lanc-count').textContent = `${items.length} ${items.length === 1 ? 'lançamento' : 'lançamentos'} em ${getMonthLabel(currentMonth, true)}`;
-      document.getElementById('lanc-sum').textContent = formatBRL(sum);
-
-      const listEl = document.getElementById('lancamentos-list');
-      if (items.length === 0) {
-        listEl.innerHTML = `
-          <div class="bg-white rounded-2xl border border-slate-200/80 p-8 text-center">
-            <p class="text-sm font-semibold text-slate-700">Nenhum lançamento encontrado</p>
-            <p class="text-xs text-slate-400 mt-1">Tente limpar os filtros ou toque em "+ Novo".</p>
-          </div>
-        `;
-        return;
-      }
-
-      listEl.innerHTML = items.map(it => {
-        const paidKey = `${it.id}_${currentMonth}`;
-        const isPaid = Boolean(state.paidMap[paidKey]);
-        const st = CARD_STYLES[it.card] || CARD_STYLES['Conta Fixa / Casa'];
-        const cat = inferCategory(it);
-        const catSt = CATEGORY_STYLES[cat] || CATEGORY_STYLES['Supérfluos'];
-        const thirdBadge = isThirdParty(it.resp)
-          ? 'bg-amber-100 text-amber-800'
-          : 'bg-slate-100 text-slate-700';
-
-        const instText = it.type === 'parcelado'
-          ? `${it.currentInst}/${it.totalInst}`
-          : (it.type === 'fixo' ? 'Fixo' : 'Avulso');
-
-        return `
-          <div class="bg-white rounded-2xl border ${isPaid ? 'border-emerald-200/90 bg-emerald-50/30' : 'border-slate-200/80'} card-shadow p-3.5 flex items-center gap-3 transition">
-            <!-- Paid Checkbox Toggle -->
-            <button onclick="togglePaid('${it.id}')" class="w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
-              isPaid ? 'bg-emerald-500 border-emerald-500 text-white' : 'border-slate-300 hover:border-indigo-500'
-            }" title="Marcar como pago/pendente">
-              ${isPaid ? '<i data-lucide="check" class="w-3.5 h-3.5"></i>' : ''}
-            </button>
-
-            <!-- Info -->
-            <div class="flex-1 min-w-0">
-              <div class="flex items-center gap-2 flex-wrap">
-                <p class="text-sm font-semibold ${isPaid ? 'line-through text-slate-400' : 'text-slate-900'} truncate">${it.desc}</p>
-                ${it.isEndingThisMonth ? '<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">Última!</span>' : ''}
-              </div>
-              <div class="flex items-center gap-1.5 mt-1 flex-wrap text-[11px]">
-                <span class="px-2 py-0.5 rounded-md font-semibold ${st.bg} ${st.text}">${it.card}</span>
-                <span class="px-2 py-0.5 rounded-md font-semibold ${catSt.bg} ${catSt.text}">${cat}</span>
-                <span class="px-2 py-0.5 rounded-md font-semibold ${thirdBadge}">${it.resp}</span>
-                <span class="text-slate-500 font-medium">${instText}</span>
-                ${it.type === 'parcelado' ? `<span class="text-slate-400">• Fim: <strong class="text-slate-600">${it.endLabel}</strong></span>` : ''}
-              </div>
-            </div>
-
-            <!-- Value & Actions -->
-            <div class="flex flex-col items-end gap-1.5 shrink-0">
-              <span class="text-sm font-bold ${isPaid ? 'text-slate-400' : 'text-slate-900'}">${formatBRL(it.value)}</span>
-              <div class="flex items-center gap-1">
-                <button onclick="openTransactionModal('${it.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition" title="Editar">
-                  <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
-                </button>
-                <button onclick="deleteTransaction('${it.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="Excluir">
-                  <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-                </button>
-              </div>
-            </div>
-          </div>
-        `;
-      }).join('');
-      if (typeof lucide !== 'undefined' && lucide.createIcons) {
-        lucide.createIcons();
-      }
-    }
-
-    function togglePaid(id) {
-      const key = `${id}_${currentMonth}`;
-      state.paidMap[key] = !state.paidMap[key];
-      saveState();
-      renderLancamentos();
-    }
-
-    // --- TAB 3: TERCEIROS ---
-    function renderTerceiros() {
-      const items = getItemsForMonth(currentMonth);
-      const container = document.getElementById('terceiros-container');
-
-      container.innerHTML = THIRD_PARTIES.map(person => {
-        const pItems = items.filter(i => i.resp === person);
-        const total = pItems.reduce((a, b) => a + b.value, 0);
-
-        return `
-          <div class="bg-white rounded-2xl border border-slate-200/80 card-shadow overflow-hidden flex flex-col">
-            <div class="p-4 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <h3 class="text-base font-bold text-slate-900">${person}</h3>
-                <p class="text-xs text-slate-500">${getMonthLabel(currentMonth)} • Vencimento dia 23</p>
-              </div>
-              <div class="text-right">
-                <p class="text-[11px] font-medium text-slate-400">Total a pagar</p>
-                <p class="text-lg font-extrabold text-amber-700">${formatBRL(total)}</p>
-              </div>
-            </div>
-
-            <div class="p-4 space-y-2.5 flex-1">
-              ${pItems.length === 0 ? '<p class="text-xs text-slate-400 text-center py-4">Nenhum débito neste mês.</p>' : pItems.map(it => {
-                const inst = it.type === 'parcelado' ? ` (${it.currentInst}/${it.totalInst})` : '';
-                return `
-                  <div class="flex items-center justify-between text-xs py-1.5 border-b border-slate-50 last:border-0">
-                    <div class="min-w-0 pr-2">
-                      <p class="font-semibold text-slate-800 truncate">${it.desc}${inst}</p>
-                      <p class="text-[11px] text-slate-400">${it.card}${it.type === 'parcelado' ? ` • Fim: ${it.endLabel}` : ''}</p>
-                    </div>
-                    <span class="font-bold text-slate-900 shrink-0">${formatBRL(it.value)}</span>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-
-            <div class="p-3 bg-slate-50 border-t border-slate-100">
-              <button
-                onclick="copyWhatsApp('${person}')"
-                class="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-2 transition"
-              >
-                <i data-lucide="copy" class="w-4 h-4"></i>
-                Copiar Cobrança (WhatsApp)
-              </button>
-            </div>
-          </div>
-        `;
-      }).join('');
-    }
-
-    function copyWhatsApp(person) {
-      const items = getItemsForMonth(currentMonth).filter(i => i.resp === person);
-      const total = items.reduce((a, b) => a + b.value, 0);
-      const lines = [
-        `Oi ${person}! Tudo bem?`,
-        `Segue o resumo do cartão referente a *${getMonthLabel(currentMonth)}* (vencimento *dia 23*):`,
-        ''
-      ];
-      items.forEach(it => {
-        const inst = it.type === 'parcelado' ? ` (${it.currentInst}/${it.totalInst})` : '';
-        lines.push(`• ${it.desc}${inst} [${it.card}]: ${formatBRL(it.value)}`);
-      });
-      lines.push('');
-      lines.push(`*Total: ${formatBRL(total)}*`);
-      lines.push('Qualquer dúvida me avisa! 😊');
-
-      const text = lines.join('\n');
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand('copy');
-        showToast(`Cobrança de ${person} copiada!`);
-      } catch (err) {
-        showToast('Não foi possível copiar automaticamente.');
-      }
-      document.body.removeChild(ta);
-    }
-
-    // --- TAB 4: FUTURO ---
-    function renderFuturo() {
-      const income = getTotalIncome();
-      const currentYear = BASE_YEAR + Math.floor(currentMonth / 12);
-      const yearStartIdx = (currentYear - BASE_YEAR) * 12;
-
-      const chartTitle = document.getElementById('futuro-chart-title');
-      if (chartTitle) chartTitle.textContent = `Evolução de Gastos em ${currentYear}`;
-      const tableTitle = document.getElementById('futuro-table-title');
-      if (tableTitle) tableTitle.textContent = `Projeção Mês a Mês (${currentYear})`;
-
-      const monthlyData = MONTHS.map((m, idx) => {
-        const absIdx = yearStartIdx + idx;
-        const items = getItemsForMonth(absIdx);
-        const ours = items.filter(i => !isThirdParty(i.resp)).reduce((a, b) => a + b.value, 0);
-        const third = items.filter(i => isThirdParty(i.resp)).reduce((a, b) => a + b.value, 0);
-        return { label: m, idx: absIdx, shortYear: String(currentYear).slice(-2), ours, third, total: ours + third, saldo: income - ours };
-      });
-
-      const maxOurs = Math.max(...monthlyData.map(d => d.ours), 1);
-
-      // Bar Chart
-      document.getElementById('futuro-chart').innerHTML = monthlyData.map(d => {
-        const hPct = Math.max(8, Math.round((d.ours / maxOurs) * 100));
-        const active = d.idx === currentMonth;
-        return `
-          <div onclick="setMonth(${d.idx}); switchTab('resumo');" class="flex-1 flex flex-col items-center gap-1.5 cursor-pointer group">
-            <span class="text-[9px] font-bold text-slate-400 group-hover:text-indigo-600">${Math.round(d.ours)}</span>
-            <div class="w-full h-28 flex items-end justify-center">
-              <div class="w-full max-w-[22px] rounded-t-lg transition-all duration-300 ${
-                active ? 'bg-indigo-600' : 'bg-slate-300 group-hover:bg-indigo-400'
-              }" style="height: ${hPct}%"></div>
-            </div>
-            <span class="text-[10px] font-semibold ${active ? 'text-indigo-600' : 'text-slate-500'}">${d.label}</span>
-          </div>
-        `;
-      }).join('');
-
-      // Projection Table
-      document.getElementById('futuro-table-body').innerHTML = monthlyData.map(d => `
-        <tr onclick="setMonth(${d.idx}); switchTab('resumo');" class="cursor-pointer hover:bg-indigo-50/50 transition ${d.idx === currentMonth ? 'bg-indigo-50/60 font-semibold' : ''}">
-          <td class="py-2.5 px-3 font-semibold text-slate-800">${d.label}/${d.shortYear}</td>
-          <td class="py-2.5 px-3 text-right text-slate-700">${formatBRL(d.ours)}</td>
-          <td class="py-2.5 px-3 text-right text-amber-700">${formatBRL(d.third)}</td>
-          <td class="py-2.5 px-3 text-right text-slate-900 font-semibold">${formatBRL(d.total)}</td>
-          <td class="py-2.5 px-3 text-right font-bold ${d.saldo >= 0 ? 'text-emerald-700' : 'text-rose-600'}">${formatBRL(d.saldo)}</td>
-        </tr>
-      `).join('');
-
-      // Ending Soon List
-      const endingSoon = state.transactions
-        .filter(tx => tx.type === 'parcelado')
-        .map(tx => ({ ...tx, endIdx: getEndMonthIndexAbsolute(tx), endLabel: getEndDateLabel(tx) }))
-        .filter(tx => tx.endIdx >= currentMonth)
-        .sort((a, b) => a.endIdx - b.endIdx)
-        .slice(0, 12);
-
-      document.getElementById('ending-soon-list').innerHTML = endingSoon.map(tx => `
-        <div class="flex items-center justify-between py-2 px-3 rounded-xl bg-slate-50 border border-slate-100 text-xs">
-          <div class="min-w-0 pr-2">
-            <p class="font-semibold text-slate-800 truncate">${tx.desc}</p>
-            <p class="text-[11px] text-slate-500">${tx.card} • ${tx.resp} • ${tx.startInst}/${tx.totalInst}</p>
-          </div>
-          <div class="text-right shrink-0">
-            <p class="font-bold text-slate-900">${formatBRL(tx.value)}</p>
-            <p class="text-[10px] font-semibold text-emerald-700">Fim: ${tx.endLabel}</p>
-          </div>
-        </div>
-      `).join('');
-    }
-
-    // =========================================================================
-    // TRANSACTION MODAL (ADD / EDIT / DELETE)
-    // =========================================================================
-    function populateModalMonthSelects() {
-      const opts = [];
-      for (let y = BASE_YEAR; y <= BASE_YEAR + 3; y++) {
-        MONTHS.forEach((m, i) => {
-          const absIdx = (y - BASE_YEAR) * 12 + i;
-          opts.push(`<option value="${absIdx}">${m}/${y}</option>`);
-        });
-      }
-      const html = opts.join('');
-      document.getElementById('tx-avulso-month').innerHTML = html;
-      document.getElementById('tx-start-month').innerHTML = html;
-    }
-
-    function openTransactionModal(editId = null) {
-      populateModalMonthSelects();
-      const modal = document.getElementById('tx-modal');
-      document.getElementById('tx-form').reset();
-
-      if (editId) {
-        const tx = state.transactions.find(t => t.id === editId);
-        if (!tx) return;
-        document.getElementById('tx-modal-title').textContent = 'Editar Lançamento';
-        document.getElementById('tx-id').value = tx.id;
-        document.getElementById('tx-desc').value = tx.desc;
-        document.getElementById('tx-val').value = tx.value;
-        document.getElementById('tx-card').value = tx.card;
-        document.getElementById('tx-resp').value = tx.resp;
-        document.getElementById('tx-cat').value = inferCategory(tx);
-        document.getElementById('tx-type').value = tx.type;
-        document.getElementById('tx-start-month').value = tx.startMonth;
-        document.getElementById('tx-avulso-month').value = tx.startMonth;
-        document.getElementById('tx-start-inst').value = tx.startInst || 1;
-        document.getElementById('tx-total-inst').value = tx.totalInst || 1;
-      } else {
-        document.getElementById('tx-modal-title').textContent = 'Novo Lançamento';
-        document.getElementById('tx-id').value = '';
-        document.getElementById('tx-cat').value = 'Supérfluos';
-        document.getElementById('tx-start-month').value = currentMonth;
-        document.getElementById('tx-avulso-month').value = currentMonth;
-        document.getElementById('tx-start-inst').value = 1;
-        document.getElementById('tx-total-inst').value = 10;
-      }
-
-      toggleInstallmentFields();
-      updateEndDatePreview();
-      modal.classList.remove('hidden');
-      modal.classList.add('flex');
-    }
-
-    function closeTransactionModal() {
-      const modal = document.getElementById('tx-modal');
-      modal.classList.add('hidden');
-      modal.classList.remove('flex');
-    }
-
-    function toggleInstallmentFields() {
-      const type = document.getElementById('tx-type').value;
-      document.getElementById('installment-fields').classList.toggle('hidden', type !== 'parcelado');
-      document.getElementById('avulso-month-wrap').classList.toggle('hidden', type !== 'avulso');
-    }
-
-    function updateEndDatePreview() {
-      const startMonth = Number(document.getElementById('tx-start-month').value || 0);
-      const startInst = Number(document.getElementById('tx-start-inst').value || 1);
-      const totalInst = Math.max(startInst, Number(document.getElementById('tx-total-inst').value || 1));
-      const label = getEndDateLabel({ type: 'parcelado', startMonth, startInst, totalInst });
-      document.getElementById('tx-end-preview').textContent = label;
-    }
-
-    function saveTransaction(e) {
-      e.preventDefault();
-      const id = document.getElementById('tx-id').value || `tx-${Date.now()}`;
-      const type = document.getElementById('tx-type').value;
-      const startMonth = type === 'avulso'
-        ? Number(document.getElementById('tx-avulso-month').value)
-        : Number(document.getElementById('tx-start-month').value);
-      const startInst = type === 'parcelado' ? Number(document.getElementById('tx-start-inst').value || 1) : 1;
-      const totalInst = type === 'parcelado' ? Math.max(startInst, Number(document.getElementById('tx-total-inst').value || 1)) : 1;
-
-      const txObj = {
-        id,
-        desc: document.getElementById('tx-desc').value.trim(),
-        value: Number(document.getElementById('tx-val').value),
-        card: document.getElementById('tx-card').value,
-        resp: document.getElementById('tx-resp').value,
-        category: document.getElementById('tx-cat').value,
-        type,
-        startMonth,
-        startInst,
-        totalInst
+    // Expõe função para o módulo de nuvem aplicar atualizações recebidas de outros aparelhos
+    window.__applyRemoteState = function(remoteData) {
+      if (!remoteData || !Array.isArray(remoteData.transactions) || !remoteData.income) return;
+      state = {
+        income: remoteData.income,
+        paidMap: remoteData.paidMap || {},
+        transactions: remoteData.transactions.map(t => ({ ...t, category: inferCategory(t) }))
       };
-
-      const existingIdx = state.transactions.findIndex(t => t.id === id);
-      if (existingIdx >= 0) {
-        state.transactions[existingIdx] = txObj;
-        showToast('Lançamento atualizado!');
-      } else {
-        state.transactions.unshift(txObj);
-        showToast('Lançamento adicionado!');
-      }
-
-      saveState();
-      closeTransactionModal();
-      renderAll();
-    }
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (e) {}
+      if (typeof renderAll === 'function') renderAll();
+    };
 
     function deleteTransaction(id) {
       state.transactions = state.transactions.filter(t => t.id !== id);
@@ -1372,6 +729,539 @@
       event.target.value = '';
     }
 
+    // =========================================================================
+    // HELPERS & CALCULATIONS
+    // =========================================================================
+    function formatBRL(val) {
+      return Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    }
+
+    function getMonthLabel(absIdx) {
+      const year = BASE_YEAR + Math.floor(absIdx / 12);
+      const m = ((absIdx % 12) + 12) % 12;
+      return `${MONTHS[m]}/${String(year).slice(-2)}`;
+    }
+
+    function getEndMonthIndex(tx) {
+      if (tx.type === 'fixo') return Infinity;
+      if (tx.type === 'avulso') return tx.startMonth;
+      return tx.startMonth + (tx.totalInst - tx.startInst);
+    }
+
+    function getEndDateLabel(tx) {
+      if (tx.type === 'fixo') return 'Recorrente';
+      const endIdx = getEndMonthIndex(tx);
+      const year = BASE_YEAR + Math.floor(endIdx / 12);
+      const m = ((endIdx % 12) + 12) % 12;
+      return `${MONTHS[m]}/${year}`;
+    }
+
+    function isActiveInMonth(tx, mIdx) {
+      if (tx.type === 'fixo') return mIdx >= (tx.startMonth || 0);
+      if (tx.type === 'avulso') return mIdx === tx.startMonth;
+      return mIdx >= tx.startMonth && mIdx <= getEndMonthIndex(tx);
+    }
+
+    function getInstLabel(tx, mIdx) {
+      if (tx.type === 'fixo') return 'Fixo';
+      if (tx.type === 'avulso') return 'Avulso';
+      const cur = tx.startInst + (mIdx - tx.startMonth);
+      return `${cur}/${tx.totalInst}`;
+    }
+
+    function getMonthTotals(mIdx) {
+      const active = state.transactions.filter(t => isActiveInMonth(t, mIdx));
+      let nosso = 0;
+      let terceiros = 0;
+      const byCard = {};
+      const byCategory = {};
+      const byPerson = {};
+
+      CARDS.forEach(c => { byCard[c] = { total: 0, nosso: 0, terceiros: 0 }; });
+      CATEGORIES.forEach(c => { byCategory[c] = 0; });
+      THIRD_PARTIES.forEach(p => { byPerson[p] = []; });
+
+      active.forEach(tx => {
+        const val = Number(tx.value || 0);
+        const cat = inferCategory(tx);
+        const isThird = THIRD_PARTIES.includes(tx.resp);
+
+        if (isThird) {
+          terceiros += val;
+          byPerson[tx.resp].push(tx);
+        } else {
+          nosso += val;
+        }
+
+        if (!byCard[tx.card]) byCard[tx.card] = { total: 0, nosso: 0, terceiros: 0 };
+        byCard[tx.card].total += val;
+        if (isThird) byCard[tx.card].terceiros += val;
+        else byCard[tx.card].nosso += val;
+
+        byCategory[cat] = (byCategory[cat] || 0) + val;
+      });
+
+      const renda = Number(state.income.wilker || 0) + Number(state.income.poli || 0);
+      return { active, nosso, terceiros, total: nosso + terceiros, renda, saldo: renda - nosso, byCard, byCategory, byPerson };
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      const txt = document.getElementById('toast-msg');
+      if (!el || !txt) return;
+      txt.textContent = msg;
+      el.classList.remove('hidden');
+      el.classList.add('flex');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => {
+        el.classList.add('hidden');
+        el.classList.remove('flex');
+      }, 2400);
+    }
+
+    // =========================================================================
+    // NAVIGATION & MONTH SELECTOR
+    // =========================================================================
+    function switchTab(tab) {
+      currentTab = tab;
+      ['resumo', 'lancamentos', 'terceiros', 'futuro'].forEach(t => {
+        const sec = document.getElementById(`tab-${t}`);
+        if (sec) sec.classList.toggle('hidden', t !== tab);
+      });
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        const active = btn.dataset.tab === tab;
+        btn.classList.toggle('text-indigo-600', active);
+        btn.classList.toggle('bg-indigo-50/80', active);
+        btn.classList.toggle('text-slate-500', !active);
+      });
+      renderAll();
+    }
+
+    function setYear(year) {
+      const m = currentMonth % 12;
+      currentMonth = (year - BASE_YEAR) * 12 + m;
+      renderAll();
+    }
+
+    function changeMonth(delta) {
+      const next = currentMonth + delta;
+      if (next < 0 || next > 47) return;
+      currentMonth = next;
+      const ys = document.getElementById('year-select');
+      if (ys) ys.value = String(BASE_YEAR + Math.floor(currentMonth / 12));
+      renderAll();
+    }
+
+    function selectMonth(absIdx) {
+      currentMonth = absIdx;
+      const ys = document.getElementById('year-select');
+      if (ys) ys.value = String(BASE_YEAR + Math.floor(currentMonth / 12));
+      renderAll();
+    }
+
+    function renderMonthPills() {
+      const wrap = document.getElementById('month-pills');
+      if (!wrap) return;
+      const year = BASE_YEAR + Math.floor(currentMonth / 12);
+      const base = (year - BASE_YEAR) * 12;
+      const ys = document.getElementById('year-select');
+      if (ys) ys.value = String(year);
+
+      wrap.innerHTML = MONTHS.map((label, i) => {
+        const absIdx = base + i;
+        const active = absIdx === currentMonth;
+        return `<button onclick="selectMonth(${absIdx})" class="px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 transition ${
+          active ? 'bg-indigo-600 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+        }">${label}</button>`;
+      }).join('');
+    }
+
+    // =========================================================================
+    // TRANSACTION MODAL & CRUD
+    // =========================================================================
+    function populateMonthSelects() {
+      const opts = [];
+      for (let i = 0; i < 48; i++) {
+        opts.push(`<option value="${i}">${getMonthLabel(i)}</option>`);
+      }
+      const html = opts.join('');
+      const s1 = document.getElementById('tx-start-month');
+      const s2 = document.getElementById('tx-avulso-month');
+      if (s1) s1.innerHTML = html;
+      if (s2) s2.innerHTML = html;
+    }
+
+    function toggleInstallmentFields() {
+      const type = document.getElementById('tx-type').value;
+      document.getElementById('installment-fields').classList.toggle('hidden', type !== 'parcelado');
+      document.getElementById('avulso-month-wrap').classList.toggle('hidden', type !== 'avulso');
+      if (type === 'parcelado') updateEndDatePreview();
+    }
+
+    function updateEndDatePreview() {
+      const startInst = Number(document.getElementById('tx-start-inst').value || 1);
+      const totalInst = Number(document.getElementById('tx-total-inst').value || 1);
+      const startMonth = Number(document.getElementById('tx-start-month').value || currentMonth);
+      const endIdx = startMonth + Math.max(0, totalInst - startInst);
+      const el = document.getElementById('tx-end-preview');
+      if (el) el.textContent = getMonthLabel(endIdx);
+    }
+
+    function openTransactionModal(txId = null) {
+      populateMonthSelects();
+      const form = document.getElementById('tx-form');
+      form.reset();
+
+      if (txId) {
+        const tx = state.transactions.find(t => t.id === txId);
+        if (!tx) return;
+        document.getElementById('tx-modal-title').textContent = 'Editar Lançamento';
+        document.getElementById('tx-id').value = tx.id;
+        document.getElementById('tx-desc').value = tx.desc;
+        document.getElementById('tx-val').value = tx.value;
+        document.getElementById('tx-card').value = tx.card;
+        document.getElementById('tx-resp').value = tx.resp;
+        document.getElementById('tx-cat').value = inferCategory(tx);
+        document.getElementById('tx-type').value = tx.type;
+        document.getElementById('tx-start-inst').value = tx.startInst || 1;
+        document.getElementById('tx-total-inst').value = tx.totalInst || 1;
+        document.getElementById('tx-start-month').value = tx.startMonth ?? currentMonth;
+        document.getElementById('tx-avulso-month').value = tx.startMonth ?? currentMonth;
+      } else {
+        document.getElementById('tx-modal-title').textContent = 'Novo Lançamento';
+        document.getElementById('tx-id').value = '';
+        document.getElementById('tx-start-month').value = currentMonth;
+        document.getElementById('tx-avulso-month').value = currentMonth;
+        document.getElementById('tx-cat').value = 'Supérfluos';
+      }
+
+      toggleInstallmentFields();
+      const modal = document.getElementById('tx-modal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeTransactionModal() {
+      const modal = document.getElementById('tx-modal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    function saveTransaction(e) {
+      e.preventDefault();
+      const id = document.getElementById('tx-id').value || `tx-${Date.now()}`;
+      const type = document.getElementById('tx-type').value;
+      const startMonth = type === 'avulso'
+        ? Number(document.getElementById('tx-avulso-month').value || currentMonth)
+        : Number(document.getElementById('tx-start-month').value || currentMonth);
+
+      const newTx = {
+        id,
+        desc: document.getElementById('tx-desc').value.trim(),
+        value: Number(document.getElementById('tx-val').value || 0),
+        card: document.getElementById('tx-card').value,
+        resp: document.getElementById('tx-resp').value,
+        category: document.getElementById('tx-cat').value,
+        type,
+        startMonth,
+        startInst: type === 'parcelado' ? Number(document.getElementById('tx-start-inst').value || 1) : 1,
+        totalInst: type === 'parcelado' ? Number(document.getElementById('tx-total-inst').value || 1) : 1
+      };
+
+      const idx = state.transactions.findIndex(t => t.id === id);
+      if (idx >= 0) state.transactions[idx] = newTx;
+      else state.transactions.unshift(newTx);
+
+      saveState();
+      closeTransactionModal();
+      showToast(idx >= 0 ? 'Lançamento atualizado!' : 'Lançamento adicionado!');
+      renderAll();
+    }
+
+    function togglePaid(txId) {
+      const key = `${txId}_${currentMonth}`;
+      state.paidMap = state.paidMap || {};
+      state.paidMap[key] = !state.paidMap[key];
+      saveState();
+      renderAll();
+    }
+
+    // =========================================================================
+    // RENDER: RESUMO
+    // =========================================================================
+    function renderResumo() {
+      const totals = getMonthTotals(currentMonth);
+      document.getElementById('kpi-renda').textContent = formatBRL(totals.renda);
+      document.getElementById('kpi-renda-sub').textContent = `Wilker ${formatBRL(state.income.wilker)} + Poli ${formatBRL(state.income.poli)}`;
+      document.getElementById('kpi-nosso').textContent = formatBRL(totals.nosso);
+      document.getElementById('kpi-terceiros').textContent = formatBRL(totals.terceiros);
+      document.getElementById('kpi-saldo').textContent = formatBRL(totals.saldo);
+      document.getElementById('kpi-saldo').className = `text-lg sm:text-xl font-bold tracking-tight ${totals.saldo >= 0 ? 'text-emerald-700' : 'text-rose-600'}`;
+      document.getElementById('summary-total-badge').textContent = `Total: ${formatBRL(totals.total)}`;
+
+      // Ending installments alert
+      const ending = totals.active.filter(t => t.type === 'parcelado' && getEndMonthIndex(t) === currentMonth);
+      const alertBox = document.getElementById('ending-alert');
+      if (ending.length > 0) {
+        const relief = ending.reduce((s, t) => s + Number(t.value || 0), 0);
+        document.getElementById('ending-alert-title').textContent = `${ending.length} parcela(s) acabam em ${getMonthLabel(currentMonth)}!`;
+        document.getElementById('ending-alert-desc').textContent = `A partir do próximo mês, ${formatBRL(relief)} serão liberados no orçamento.`;
+        alertBox.classList.remove('hidden');
+      } else {
+        alertBox.classList.add('hidden');
+      }
+
+      // Card breakdown
+      const cardList = document.getElementById('card-breakdown-list');
+      cardList.innerHTML = CARDS.map(card => {
+        const data = totals.byCard[card] || { total: 0, nosso: 0, terceiros: 0 };
+        const style = CARD_STYLES[card] || CARD_STYLES['Conta Fixa / Casa'];
+        const pct = totals.total > 0 ? Math.min(100, Math.round((data.total / totals.total) * 100)) : 0;
+        return `
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between text-xs">
+              <div class="flex items-center gap-2">
+                <span class="w-2.5 h-2.5 rounded-full ${style.dot}"></span>
+                <span class="font-semibold text-slate-800">${card}</span>
+                ${data.terceiros > 0 ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">Terc.: ${formatBRL(data.terceiros)}</span>` : ''}
+              </div>
+              <div class="text-right">
+                <span class="font-bold text-slate-900">${formatBRL(data.total)}</span>
+                <span class="text-[11px] text-slate-400 ml-1">(${pct}%)</span>
+              </div>
+            </div>
+            <div class="h-2 bg-slate-100 rounded-full overflow-hidden">
+              <div class="h-full ${style.bar} rounded-full transition-all" style="width:${pct}%"></div>
+            </div>
+          </div>`;
+      }).join('');
+
+      // Category breakdown
+      const catList = document.getElementById('category-breakdown-list');
+      const sortedCats = Object.entries(totals.byCategory).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+      catList.innerHTML = sortedCats.map(([cat, val]) => {
+        const st = CATEGORY_STYLES[cat] || CATEGORY_STYLES['Supérfluos'];
+        const pct = totals.total > 0 ? Math.round((val / totals.total) * 100) : 0;
+        return `
+          <button onclick="filterCategory='${cat}'; switchTab('lancamentos');" class="flex items-center justify-between p-3 rounded-xl border border-slate-100 hover:border-indigo-200 hover:bg-slate-50/80 transition text-left">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="w-2.5 h-2.5 rounded-full ${st.dot} shrink-0"></span>
+              <span class="text-xs font-semibold text-slate-800 truncate">${cat}</span>
+            </div>
+            <div class="text-right shrink-0 ml-2">
+              <p class="text-xs font-bold text-slate-900">${formatBRL(val)}</p>
+              <p class="text-[10px] text-slate-400">${pct}% do mês</p>
+            </div>
+          </button>`;
+      }).join('');
+    }
+
+    // =========================================================================
+    // RENDER: LANÇAMENTOS
+    // =========================================================================
+    function renderFilterPills() {
+      const cardWrap = document.getElementById('filter-cards');
+      const catWrap = document.getElementById('filter-categories');
+      const peopleWrap = document.getElementById('filter-people');
+
+      cardWrap.innerHTML = ['Todos', ...CARDS].map(c =>
+        `<button onclick="filterCard='${c}'; renderLancamentos();" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 transition ${filterCard === c ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}">${c}</button>`
+      ).join('');
+
+      catWrap.innerHTML = ['Todas', ...CATEGORIES].map(c =>
+        `<button onclick="filterCategory='${c}'; renderLancamentos();" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 transition ${filterCategory === c ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'}">${c}</button>`
+      ).join('');
+
+      peopleWrap.innerHTML = ['Todos', ...PEOPLE].map(p =>
+        `<button onclick="filterPerson='${p}'; renderLancamentos();" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 transition ${filterPerson === p ? 'bg-amber-600 text-white' : 'bg-slate-100 text-slate-600'}">${p}</button>`
+      ).join('');
+    }
+
+    function renderLancamentos() {
+      renderFilterPills();
+      const q = (document.getElementById('search-input')?.value || '').trim().toLowerCase();
+      const active = state.transactions.filter(t => isActiveInMonth(t, currentMonth));
+
+      const filtered = active.filter(t => {
+        const cat = inferCategory(t);
+        if (filterCard !== 'Todos' && t.card !== filterCard) return false;
+        if (filterCategory !== 'Todas' && cat !== filterCategory) return false;
+        if (filterPerson !== 'Todos' && t.resp !== filterPerson) return false;
+        if (q && !(`${t.desc} ${t.card} ${t.resp} ${cat}`).toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+      const sum = filtered.reduce((s, t) => s + Number(t.value || 0), 0);
+      document.getElementById('lanc-count').textContent = `${filtered.length} lançamento(s)`;
+      document.getElementById('lanc-sum').textContent = formatBRL(sum);
+
+      const list = document.getElementById('lancamentos-list');
+      if (filtered.length === 0) {
+        list.innerHTML = `<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">Nenhum lançamento encontrado para este filtro.</div>`;
+        return;
+      }
+
+      list.innerHTML = filtered.map(tx => {
+        const paid = Boolean(state.paidMap && state.paidMap[`${tx.id}_${currentMonth}`]);
+        const cStyle = CARD_STYLES[tx.card] || CARD_STYLES['Conta Fixa / Casa'];
+        const cat = inferCategory(tx);
+        const catStyle = CATEGORY_STYLES[cat] || CATEGORY_STYLES['Supérfluos'];
+        return `
+          <div class="bg-white rounded-2xl border border-slate-200/80 card-shadow p-3.5 flex items-center justify-between gap-3 ${paid ? 'opacity-65' : ''}">
+            <div class="flex items-start gap-3 min-w-0">
+              <button onclick="togglePaid('${tx.id}')" class="mt-0.5 w-6 h-6 rounded-lg border-2 flex items-center justify-center shrink-0 transition ${paid ? 'bg-emerald-500 border-emerald-500 text-white' : 'border-slate-300 text-transparent hover:border-indigo-400'}">
+                <i data-lucide="check" class="w-3.5 h-3.5"></i>
+              </button>
+              <div class="min-w-0">
+                <p class="text-sm font-bold text-slate-900 truncate ${paid ? 'line-through' : ''}">${tx.desc}</p>
+                <div class="flex flex-wrap items-center gap-1.5 mt-1">
+                  <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded ${cStyle.bg} ${cStyle.text}">${tx.card}</span>
+                  <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded ${catStyle.bg} ${catStyle.text}">${cat}</span>
+                  <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">${getInstLabel(tx, currentMonth)} · Fim ${getEndDateLabel(tx)}</span>
+                  ${THIRD_PARTIES.includes(tx.resp) ? `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">${tx.resp}</span>` : ''}
+                </div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <div class="text-right">
+                <p class="text-sm font-bold text-slate-900">${formatBRL(tx.value)}</p>
+              </div>
+              <button onclick="openTransactionModal('${tx.id}')" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500" title="Editar">
+                <i data-lucide="pencil" class="w-4 h-4"></i>
+              </button>
+              <button onclick="deleteTransaction('${tx.id}')" class="p-1.5 rounded-lg hover:bg-rose-50 text-rose-500" title="Excluir">
+                <i data-lucide="trash-2" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    // =========================================================================
+    // RENDER: TERCEIROS & WHATSAPP COPY
+    // =========================================================================
+    function copyWhatsApp(person) {
+      const totals = getMonthTotals(currentMonth);
+      const items = totals.byPerson[person] || [];
+      const sum = items.reduce((s, t) => s + Number(t.value || 0), 0);
+      const lines = [
+        `Olá ${person}! Segue o resumo das suas compras referentes a *${getMonthLabel(currentMonth)}* (venc. dia 23):`,
+        '',
+        ...items.map(t => `• ${t.desc} (${getInstLabel(t, currentMonth)}) - ${formatBRL(t.value)} [${t.card}]`),
+        '',
+        `*Total: ${formatBRL(sum)}*`
+      ];
+      const text = lines.join('\n');
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast(`Cobrança de ${person} copiada!`);
+      } catch (e) {
+        showToast('Não foi possível copiar.');
+      }
+      document.body.removeChild(ta);
+    }
+
+    function renderTerceiros() {
+      const totals = getMonthTotals(currentMonth);
+      const container = document.getElementById('terceiros-container');
+      container.innerHTML = THIRD_PARTIES.map(person => {
+        const items = totals.byPerson[person] || [];
+        const sum = items.reduce((s, t) => s + Number(t.value || 0), 0);
+        return `
+          <div class="bg-white rounded-2xl border border-slate-200/80 card-shadow p-4 flex flex-col justify-between gap-4">
+            <div>
+              <div class="flex items-center justify-between mb-3">
+                <div>
+                  <h3 class="text-base font-bold text-slate-900">${person}</h3>
+                  <p class="text-xs text-slate-500">${items.length} lançamento(s) em ${getMonthLabel(currentMonth)}</p>
+                </div>
+                <span class="text-base font-extrabold text-amber-700">${formatBRL(sum)}</span>
+              </div>
+              <div class="divide-y divide-slate-100">
+                ${items.length === 0 ? `<p class="text-xs text-slate-400 py-3">Sem cobranças neste mês.</p>` : items.map(t => `
+                  <div class="py-2 flex items-center justify-between gap-2 text-xs">
+                    <div class="min-w-0">
+                      <p class="font-semibold text-slate-800 truncate">${t.desc}</p>
+                      <p class="text-[11px] text-slate-400">${t.card} · ${getInstLabel(t, currentMonth)} · Fim ${getEndDateLabel(t)}</p>
+                    </div>
+                    <span class="font-bold text-slate-900 shrink-0">${formatBRL(t.value)}</span>
+                  </div>`).join('')}
+              </div>
+            </div>
+            <button onclick="copyWhatsApp('${person}')" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-2 transition">
+              <i data-lucide="copy" class="w-4 h-4"></i>
+              <span>Copiar cobrança para WhatsApp</span>
+            </button>
+          </div>`;
+      }).join('');
+    }
+
+    // =========================================================================
+    // RENDER: FUTURO
+    // =========================================================================
+    function renderFuturo() {
+      const year = BASE_YEAR + Math.floor(currentMonth / 12);
+      const base = (year - BASE_YEAR) * 12;
+      document.getElementById('futuro-chart-title').textContent = `Evolução de Gastos em ${year}`;
+      document.getElementById('futuro-table-title').textContent = `Projeção Mês a Mês (${year})`;
+
+      const rows = MONTHS.map((label, i) => {
+        const absIdx = base + i;
+        return { label, absIdx, ...getMonthTotals(absIdx) };
+      });
+      const maxNosso = Math.max(1, ...rows.map(r => r.nosso));
+
+      document.getElementById('futuro-chart').innerHTML = rows.map(r => {
+        const h = Math.max(8, Math.round((r.nosso / maxNosso) * 100));
+        const active = r.absIdx === currentMonth;
+        return `
+          <button onclick="selectMonth(${r.absIdx})" class="flex-1 flex flex-col items-center gap-1 group">
+            <div class="w-full flex items-end justify-center h-32">
+              <div class="w-full max-w-[26px] rounded-t-lg transition-all ${active ? 'bg-indigo-600' : 'bg-slate-200 group-hover:bg-indigo-300'}" style="height:${h}%"></div>
+            </div>
+            <span class="text-[10px] font-semibold ${active ? 'text-indigo-700' : 'text-slate-500'}">${r.label}</span>
+          </button>`;
+      }).join('');
+
+      document.getElementById('futuro-table-body').innerHTML = rows.map(r => `
+        <tr onclick="selectMonth(${r.absIdx}); switchTab('resumo');" class="cursor-pointer hover:bg-indigo-50/50 transition ${r.absIdx === currentMonth ? 'bg-indigo-50/40 font-semibold' : ''}">
+          <td class="py-2.5 px-3 text-slate-800">${r.label}/${String(year).slice(-2)}</td>
+          <td class="py-2.5 px-3 text-right text-slate-900">${formatBRL(r.nosso)}</td>
+          <td class="py-2.5 px-3 text-right text-amber-700">${formatBRL(r.terceiros)}</td>
+          <td class="py-2.5 px-3 text-right text-slate-600">${formatBRL(r.total)}</td>
+          <td class="py-2.5 px-3 text-right font-bold ${r.saldo >= 0 ? 'text-emerald-700' : 'text-rose-600'}">${formatBRL(r.saldo)}</td>
+        </tr>`).join('');
+
+      const endingSoon = state.transactions
+        .filter(t => t.type === 'parcelado' && getEndMonthIndex(t) >= currentMonth)
+        .sort((a, b) => getEndMonthIndex(a) - getEndMonthIndex(b))
+        .slice(0, 8);
+
+      document.getElementById('ending-soon-list').innerHTML = endingSoon.map(t => `
+        <div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs">
+          <div class="min-w-0">
+            <p class="font-semibold text-slate-800 truncate">${t.desc}</p>
+            <p class="text-[11px] text-slate-500">${t.card} · Termina em <strong>${getEndDateLabel(t)}</strong></p>
+          </div>
+          <span class="font-bold text-slate-900 shrink-0 ml-2">${formatBRL(t.value)}</span>
+        </div>`).join('');
+    }
+
+    function renderAll() {
+      renderMonthPills();
+      renderResumo();
+      renderLancamentos();
+      renderTerceiros();
+      renderFuturo();
+      if (typeof lucide !== 'undefined') lucide.createIcons();
+    }
+
     // Initialize App
     window.addEventListener('DOMContentLoaded', function() {
       try {
@@ -1403,11 +1293,21 @@
 
     async function initCloudSync() {
       try {
-        if (typeof __firebase_config === 'undefined') {
+        // Se for hospedar no GitHub Pages, cole seu objeto firebaseConfig abaixo:
+        const CUSTOM_FIREBASE_CONFIG = null;
+
+        let firebaseConfig = null;
+        if (typeof __firebase_config !== 'undefined') {
+          firebaseConfig = JSON.parse(__firebase_config);
+        } else if (CUSTOM_FIREBASE_CONFIG) {
+          firebaseConfig = CUSTOM_FIREBASE_CONFIG;
+        }
+
+        if (!firebaseConfig) {
           updateCloudBadge('offline', 'Local');
           return;
         }
-        const firebaseConfig = JSON.parse(__firebase_config);
+
         const app = initializeApp(firebaseConfig);
         db = getFirestore(app);
         auth = getAuth(app);
@@ -1429,17 +1329,11 @@
         onSnapshot(stateRef, (snap) => {
           if (snap.exists()) {
             const remoteData = snap.data();
-            if (remoteData && Array.isArray(remoteData.transactions) && remoteData.income) {
-              isRemoteUpdate = true;
-              window.state = {
-                income: remoteData.income,
-                paidMap: remoteData.paidMap || {},
-                transactions: remoteData.transactions.map(t => ({ ...t, category: window.inferCategory ? window.inferCategory(t) : (t.category || 'Supérfluos') }))
-              };
-              if (typeof state !== 'undefined') state = window.state;
-              if (typeof renderAll === 'function') renderAll();
-              isRemoteUpdate = false;
+            isRemoteUpdate = true;
+            if (typeof window.__applyRemoteState === 'function') {
+              window.__applyRemoteState(remoteData);
             }
+            isRemoteUpdate = false;
           }
           updateCloudBadge('online', 'Nuvem ativa');
         }, (err) => {
@@ -1447,17 +1341,15 @@
           updateCloudBadge('offline', 'Erro nuvem');
         });
 
-        // Sobrescreve saveState para enviar automaticamente para a nuvem
-        const originalSaveState = window.saveState;
-        window.saveState = async function() {
-          if (typeof originalSaveState === 'function') originalSaveState();
+        // Gancho chamado automaticamente por saveState() sempre que houver alteração
+        window.__syncToCloud = async function(currentState) {
           if (!currentUser || !db || isRemoteUpdate) return;
           try {
             updateCloudBadge('syncing', 'Salvando...');
             await setDoc(stateRef, {
-              income: state.income,
-              paidMap: state.paidMap || {},
-              transactions: state.transactions,
+              income: currentState.income,
+              paidMap: currentState.paidMap || {},
+              transactions: currentState.transactions,
               updatedAt: new Date().toISOString()
             });
             updateCloudBadge('online', 'Nuvem ativa');
