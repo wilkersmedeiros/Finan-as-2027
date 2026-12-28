@@ -1292,15 +1292,20 @@
     }
 
     async function initCloudSync() {
+      const connectTimeout = setTimeout(() => {
+        updateCloudBadge('offline', 'Timeout nuvem');
+      }, 10000);
+
       try {
-        // Se for hospedar no GitHub Pages, cole seu objeto firebaseConfig abaixo:
-        const CUSTOM_FIREBASE_CONFIG = 
-  apiKey: "AIzaSyD_B2ZrYyozStnGBPTRrwTd7P1Hj2Bmzt0",
-  authDomain: "financ-78281.firebaseapp.com",
-  projectId: "financ-78281",
-  storageBucket: "financ-78281.firebasestorage.app",
-  messagingSenderId: "620486977771",
-  appId: "1:620486977771:web:93df1c31ca16c32cfe36ae"
+        // Configuração do seu projeto Firebase para sincronização em tempo real
+        const CUSTOM_FIREBASE_CONFIG = {
+          apiKey: "AIzaSyD_B2ZrYyozStnGBPTRrwTd7P1Hj2Bmzt0",
+          authDomain: "financ-78281.firebaseapp.com",
+          projectId: "financ-78281",
+          storageBucket: "financ-78281.firebasestorage.app",
+          messagingSenderId: "620486977771",
+          appId: "1:620486977771:web:93df1c31ca16c32cfe36ae"
+        };
 
         let firebaseConfig = null;
         if (typeof __firebase_config !== 'undefined') {
@@ -1310,6 +1315,7 @@
         }
 
         if (!firebaseConfig) {
+          clearTimeout(connectTimeout);
           updateCloudBadge('offline', 'Local');
           return;
         }
@@ -1318,21 +1324,33 @@
         db = getFirestore(app);
         auth = getAuth(app);
 
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          const cred = await signInWithCustomToken(auth, __initial_auth_token);
-          currentUser = cred.user;
-        } else {
-          const cred = await signInAnonymously(auth);
-          currentUser = cred.user;
+        try {
+          if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+            const cred = await signInWithCustomToken(auth, __initial_auth_token);
+            currentUser = cred.user;
+          } else {
+            const cred = await signInAnonymously(auth);
+            currentUser = cred.user;
+          }
+        } catch (authErr) {
+          clearTimeout(connectTimeout);
+          console.error('Erro no Login Anônimo do Firebase:', authErr);
+          updateCloudBadge('offline', 'Erro Auth');
+          return;
         }
 
-        if (!currentUser) return;
+        if (!currentUser) {
+          clearTimeout(connectTimeout);
+          updateCloudBadge('offline', 'Sem usuário');
+          return;
+        }
 
         // Caminho público compartilhado para sincronizar entre todos os dispositivos
         const stateRef = doc(db, 'artifacts', appId, 'public', 'data', 'financas_2027_state', 'principal');
 
         // Escuta atualizações em tempo real de outros aparelhos
         onSnapshot(stateRef, (snap) => {
+          clearTimeout(connectTimeout);
           if (snap.exists()) {
             const remoteData = snap.data();
             isRemoteUpdate = true;
@@ -1343,8 +1361,9 @@
           }
           updateCloudBadge('online', 'Nuvem ativa');
         }, (err) => {
+          clearTimeout(connectTimeout);
           console.error('Erro na sincronização em tempo real:', err);
-          updateCloudBadge('offline', 'Erro nuvem');
+          updateCloudBadge('offline', 'Erro Firestore');
         });
 
         // Gancho chamado automaticamente por saveState() sempre que houver alteração
